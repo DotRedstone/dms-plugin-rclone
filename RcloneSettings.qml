@@ -35,7 +35,7 @@ PluginSettings {
         function loadValue() {
             if (!root.pluginService)
                 return;
-            const value = root.loadValue("connection", { url: Remote.defaultUrl, user: "", password: "" });
+            const value = root.loadValue("connection", RcloneMonitor.suggested);
             if (saved === JSON.stringify(value))
                 return;
             saved = JSON.stringify(value);
@@ -45,6 +45,14 @@ PluginSettings {
         }
 
         Component.onCompleted: Qt.callLater(loadValue)
+        Connections {
+            target: RcloneMonitor
+            function onSuggestedChanged() {
+                if (!address.activeFocus && !user.activeFocus && !password.activeFocus
+                    && !user.text && !password.text && (!address.text || address.text === Remote.defaultUrl))
+                    connection.loadValue();
+            }
+        }
 
         DTextField {
             id: address

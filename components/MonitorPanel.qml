@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import qs.Common
 import qs.DCommon.Widgets
 import qs.Modules.Plugins
@@ -11,7 +12,12 @@ PopoutComponent {
     required property string lang
     required property int viewportHeight
     readonly property var live: monitor.live
-    readonly property var quota: monitor.quota
+    readonly property var activity: monitor.activity
+    property bool failuresOnly: false
+    property int historyLimit: 4
+    readonly property var historyRows: failuresOnly ? monitor.failedRows : monitor.recent
+    readonly property var gateway: monitor.gateway
+    readonly property var quota: gateway ? gateway.quota : monitor.quota
     readonly property var limit: monitor.bandwidth
     function t(key) { return UiText.tr(lang, key); }
 
@@ -70,13 +76,14 @@ PopoutComponent {
                     spacing: Theme.spacingS
                     DIcon {
                         anchors.verticalCenter: parent.verticalCenter
-                        name: panel.monitor.online ? "cloud_done" : "cloud_off"
+                        name: panel.monitor.online ? "computer" : "cloud_off"
                         color: panel.monitor.online ? Theme.primary : Theme.error
                         size: Theme.iconSize
                     }
                     StyledText {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: panel.t(panel.monitor.state)
+                        text: panel.monitor.direct && panel.monitor.online ? panel.t("driveDirect")
+                            : (panel.gateway ? panel.t("localStage") + " · " : "") + panel.t(panel.monitor.state)
                         font.pixelSize: Theme.fontSizeLarge
                         font.weight: Font.DemiBold
                         color: Theme.surfaceText
@@ -84,7 +91,7 @@ PopoutComponent {
                     StyledText {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: panel.monitor.online && panel.monitor.problem
-                        text: panel.t("issue")
+                        text: panel.t(panel.monitor.currentIssue || "issue")
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.warning
                     }
@@ -128,6 +135,12 @@ PopoutComponent {
                         onClicked: panel.monitor.openFolder()
                     }
                     Action {
+                        visible: panel.monitor.direct
+                        iconName: "open_in_new"
+                        text: panel.t("openDrive")
+                        onClicked: Quickshell.execDetached(["xdg-open", "https://drive.google.com/drive/my-drive"])
+                    }
+                    Action {
                         text: panel.t("forget")
                         tooltipText: panel.t("forgetTip")
                         enabled: panel.monitor.online && !panel.monitor.busy
@@ -155,8 +168,42 @@ PopoutComponent {
                     color: Theme.warning
                 }
                 Note {
-                    visible: panel.monitor.online && !panel.live.active && !panel.live.waiting
-                    text: panel.t("empty")
+                    visible: panel.monitor.online && panel.monitor.queueAvailable && !panel.live.active && !panel.live.waiting
+                    text: panel.activity ? panel.t("idleAll") : panel.gateway ? panel.t("stageIdle") : panel.t(panel.monitor.folders.length ? "folderIdle" : "empty")
+                }
+                Note {
+                    visible: panel.monitor.online && panel.monitor.cacheBytes !== null
+                    text: panel.t("localCache") + "  " + Logic.bytes(panel.monitor.cacheBytes || 0)
+                }
+            }
+
+            SectionCard {
+                width: parent.width
+                visible: !!panel.activity
+                title: panel.t("today")
+                icon: "today"
+                detail: (panel.activity?.count || 0) + " " + panel.t("counted")
+                Row {
+                    width: parent.width
+                    Repeater {
+                        model: ["upload", "download"]
+                        delegate: Column {
+                            required property string modelData
+                            width: parent.width / 2
+                            Note { text: panel.t(modelData === "upload" ? "todayUp" : "todayDown") }
+                            StyledText {
+                                text: Logic.bytes(panel.activity?.[modelData] || 0)
+                                color: Theme.primary
+                                font.pixelSize: Theme.fontSizeLarge
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
+                Note {
+                    visible: !!panel.activity?.since
+                    text: panel.t("since") + " " + Qt.formatDateTime(new Date((panel.activity?.since || 0) * 1000), "hh:mm")
+                        + (panel.activity?.partial ? " · " + panel.t("partial") : "")
                 }
             }
 
@@ -195,7 +242,158 @@ PopoutComponent {
 
             SectionCard {
                 width: parent.width
-                title: panel.t("storage")
+                title: panel.t("history")
+                icon: "history"
+                detail: panel.activity ? String(panel.historyRows.length) : panel.monitor.online && panel.monitor.historyAvailable ? ""
+                    : panel.t(panel.monitor.recent.length ? "cached" : "unavailable")
+                Flow {
+                    width: parent.width
+                    spacing: Theme.spacingXS
+                    Action {
+                        visible: panel.failuresOnly || panel.monitor.failedRows.length > 0
+                        text: panel.failuresOnly ? panel.t("showAll") : panel.t("showFailures") + " · " + panel.monitor.failedRows.length
+                        onClicked: {
+                            panel.failuresOnly = !panel.failuresOnly;
+                            panel.historyLimit = 4;
+                        }
+                    }
+                    Action {
+                        visible: panel.monitor.unread
+                        text: panel.t("markRead")
+                        onClicked: panel.monitor.acknowledgeFailures()
+                    }
+                }
+                Note {
+                    visible: panel.monitor.direct && !panel.activity
+                    text: panel.t("noActivity")
+                }
+                Note {
+                    visible: !!(panel.activity || panel.monitor.historyAvailable) && !panel.historyRows.length
+                    text: panel.t(panel.failuresOnly ? "noFailures" : "noHistory")
+                }
+                Repeater {
+                    model: Math.min(panel.historyLimit, panel.historyRows.length)
+                    delegate: TransferRow {
+                        required property int index
+                        width: parent.width
+                        lang: panel.lang
+                        historical: true
+                        entry: panel.historyRows[index] || ({ name: "" })
+                        acknowledged: panel.monitor.acknowledged.includes(entry.failureId)
+                    }
+                }
+                Action {
+                    visible: panel.historyRows.length > panel.historyLimit
+                    text: panel.t("more") + " (+" + (panel.historyRows.length - panel.historyLimit) + ")"
+                    onClicked: panel.historyLimit = 30
+                }
+            }
+
+            SectionCard {
+                width: parent.width
+                visible: panel.monitor.folders.length > 0
+                title: panel.t("folders")
+                icon: "folder_copy"
+                detail: panel.monitor.workingFolders ? panel.t("phase_sync") + " · " + panel.monitor.workingFolders : ""
+                Repeater {
+                    model: panel.monitor.folders
+                    delegate: Column {
+                        required property var modelData
+                        width: parent.width
+                        spacing: Theme.spacingXS
+                        Row {
+                            width: parent.width
+                            spacing: Theme.spacingS
+                            DIcon {
+                                name: modelData.stage === "error" ? "warning" : modelData.active ? "sync"
+                                    : modelData.stage === "ok" || modelData.stage === "mounted" ? "check_circle" : "schedule"
+                                size: Theme.iconSizeSmall
+                                color: status.color
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            StyledText {
+                                width: Math.max(0, parent.width - Theme.iconSizeSmall - status.width - 2 * parent.spacing)
+                                textFormat: Text.PlainText
+                                text: modelData.name + " · " + panel.t("folder_" + modelData.mode)
+                                elide: Text.ElideRight
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: Theme.surfaceText
+                            }
+                            StyledText {
+                                id: status
+                                width: Math.min(implicitWidth, parent.width * 0.56)
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: modelData.stage === "error" ? Theme.error
+                                    : modelData.active ? Theme.primary : Theme.surfaceVariantText
+                                text: {
+                                    const row = modelData;
+                                    const label = panel.t(row.mode === "backup" && row.stage === "ok" ? "lastCheck" : "phase_" + row.stage);
+                                    if (row.stage === "ok" && row.last)
+                                        return label + " " + Qt.formatDateTime(new Date(row.last * 1000), "MM-dd hh:mm");
+                                    if (row.stage === "writing" || row.stage === "deferred")
+                                        return label + " " + row.waiting;
+                                    if (row.active && row.total)
+                                        return label + " " + row.done + "/" + row.total;
+                                    return label;
+                                }
+                            }
+                        }
+                        ProgressTrack {
+                            visible: modelData.size > 0
+                            width: parent.width
+                            fraction: modelData.fraction
+                        }
+                        Note {
+                            visible: modelData.size > 0
+                            text: Logic.bytes(modelData.sent) + " / " + Logic.bytes(modelData.size)
+                                + (modelData.speed ? " · " + Logic.rate(modelData.speed) : "")
+                        }
+                    }
+                }
+            }
+
+            SectionCard {
+                id: upstream
+                readonly property var status: panel.gateway || ({})
+                readonly property bool known: !!panel.gateway && status.alarm !== "unknown"
+                width: parent.width
+                visible: !!panel.gateway
+                title: panel.t("upstream")
+                icon: status.alarm ? "warning" : "cloud_upload"
+                detail: known ? panel.t("sampled") + " " + Qt.formatTime(new Date(status.at * 1000), "hh:mm") : ""
+                Note {
+                    font.pixelSize: Theme.fontSizeLarge
+                    font.weight: Font.DemiBold
+                    color: upstream.status.alarm ? Theme.error : Theme.primary
+                    text: panel.t(({ rate: "stageRate", retry: "stageRetry", error: "stageError",
+                        full: "stageFull", unknown: "stageUnknown" })[upstream.status.alarm]
+                        || (upstream.status.pending ? "stageBusy" : "stageIdle"))
+                }
+                Note {
+                    visible: upstream.known && !!upstream.status.pending
+                    text: panel.t("working") + " " + (upstream.status.active || 0) + "   ·   "
+                        + panel.t("queuedCount") + " " + (upstream.status.waiting || 0)
+                        + "   ·   " + Logic.bytes(upstream.status.bytes || 0)
+                }
+                Note {
+                    visible: upstream.known && !!(upstream.status.temporary || upstream.status.retries)
+                    text: panel.t("temporaryParts") + " " + (upstream.status.temporary || 0)
+                        + "   ·   " + panel.t("maxRetries") + " " + (upstream.status.retries || 0)
+                }
+                Action {
+                    visible: !!upstream.status.drive
+                    iconName: "open_in_new"
+                    text: panel.t("openDrive")
+                    onClicked: Quickshell.execDetached(["xdg-open", "https://drive.google.com/drive/my-drive"])
+                }
+            }
+
+            SectionCard {
+                width: parent.width
+                title: panel.t(panel.gateway || panel.monitor.direct ? "cloudSpace" : "storage")
+                detail: panel.quota?.at ? panel.t("sampled") + " " + Qt.formatTime(new Date(panel.quota.at * 1000), "hh:mm") : ""
                 icon: "hard_drive"
                 Note {
                     text: panel.monitor.mount || "—"
@@ -208,33 +406,12 @@ PopoutComponent {
                     fraction: panel.quota?.fraction || 0
                 }
                 Note {
-                    text: !panel.quota ? panel.t("noMount") : panel.quota.unmetered ? panel.t("unmetered")
+                    text: !panel.quota ? panel.t(panel.gateway ? "quotaMissing" : "noMount") : panel.quota.unmetered ? panel.t("unmetered")
                         : panel.t("used") + " " + Logic.bytes(panel.quota.used) + " / " + Logic.bytes(panel.quota.total)
                             + " · " + panel.t("free") + " " + Logic.bytes(panel.quota.free)
                 }
             }
 
-            SectionCard {
-                width: parent.width
-                title: panel.t("history")
-                icon: "history"
-                detail: panel.monitor.online && panel.monitor.historyAvailable ? ""
-                    : panel.t(panel.monitor.recent.length ? "cached" : "unavailable")
-                Note {
-                    visible: panel.monitor.online && panel.monitor.historyAvailable && !panel.monitor.recent.length
-                    text: panel.t("noHistory")
-                }
-                Repeater {
-                    model: panel.monitor.recent.length
-                    delegate: TransferRow {
-                        required property int index
-                        width: parent.width
-                        lang: panel.lang
-                        historical: true
-                        entry: panel.monitor.recent[index] || ({ name: "" })
-                    }
-                }
-            }
         }
     }
 }

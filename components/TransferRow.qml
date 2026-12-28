@@ -9,6 +9,8 @@ Column {
     required property var entry
     required property string lang
     property bool historical: false
+    property bool acknowledged: false
+    readonly property bool failed: !!(entry.failed || entry.error) && !entry.recovered
     spacing: Theme.spacingXS
     function t(key) { return UiText.tr(lang, key); }
 
@@ -18,12 +20,13 @@ Column {
         DIcon {
             id: glyph
             anchors.verticalCenter: parent.verticalCenter
-            name: row.historical ? (row.entry.error ? "error" : "check_circle")
+            name: row.historical ? (row.failed ? "error" : "check_circle")
                 : row.entry.waiting ? "schedule" : row.entry.kind === "upload" ? "north_east"
                 : row.entry.kind === "download" ? "south_west" : "swap_horiz"
-            color: row.entry.error ? Theme.error : row.entry.waiting ? Theme.warning : Theme.primary
+            color: row.failed ? (row.acknowledged ? Theme.surfaceVariantText : Theme.error)
+                : row.entry.waiting ? Theme.warning : Theme.primary
             size: Theme.iconSizeSmall
-            Accessible.name: row.t(row.entry.error ? "error" : row.historical ? "done" : row.entry.kind)
+            Accessible.name: row.t(row.entry.recovered ? "recovered" : row.failed ? "error" : row.historical ? "done" : row.entry.kind)
         }
         StyledText {
             anchors.verticalCenter: parent.verticalCenter
@@ -55,14 +58,17 @@ Column {
         width: parent.width
         textFormat: Text.PlainText
         font.pixelSize: Theme.fontSizeSmall
-        color: row.entry.error ? Theme.error : Theme.surfaceVariantText
+        color: row.failed && !row.acknowledged ? Theme.error : Theme.surfaceVariantText
         wrapMode: Text.Wrap
         maximumLineCount: 2
         elide: Text.ElideRight
         text: {
             const x = row.entry;
             if (row.historical)
-                return (x.time ? Qt.formatDateTime(new Date(x.time), "MM-dd hh:mm") + " · " : "") + (x.error || row.t("done"));
+                return (x.time ? Qt.formatDateTime(new Date(x.time), "MM-dd hh:mm") + " · " : "")
+                    + (x.kind === "upload" ? row.t("fileUp") + " · " : x.kind === "download" ? row.t("fileDown") + " · " : "")
+                    + (row.acknowledged ? row.t("read") + " · " : "")
+                    + (x.recovered ? row.t("recovered") : x.error || row.t(row.failed ? "error" : "done"));
             if (x.waiting)
                 return Logic.bytes(x.size) + " · " + row.t("delay") + " " + Logic.eta(x.eta);
             return Logic.bytes(x.done) + " / " + Logic.bytes(x.size) + " · " + Logic.rate(x.speed)

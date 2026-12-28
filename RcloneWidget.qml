@@ -13,7 +13,7 @@ PluginComponent {
     readonly property string lang: UiText.language(pluginData.language, Qt.locale().name)
     readonly property var monitor: RcloneMonitor
     readonly property var live: monitor.live
-    readonly property bool warning: monitor.online && (monitor.problem || !monitor.queueAvailable)
+    readonly property bool warning: monitor.online && (monitor.problem || monitor.folderError || !monitor.queueAvailable || !!monitor.gateway?.alarm)
     readonly property color tone: monitor.online ? (warning ? Theme.warning : Theme.primary)
         : monitor.state === "connecting" ? Theme.surfaceVariantText : Theme.error
     readonly property string symbol: {
@@ -24,7 +24,9 @@ PluginComponent {
                 return "swap_vert";
             return live.download.length ? "arrow_downward" : "arrow_upward";
         }
-        return warning ? "warning" : live.waiting ? "schedule" : "cloud";
+        if (!warning && monitor.workingFolders)
+            return "sync";
+        return warning ? "warning" : (live.waiting || monitor.gateway?.pending) ? "schedule" : "cloud";
     }
     readonly property string progress: live.percent < 0 ? "" : live.percent + "%"
     readonly property string speed: Logic.rate(live.speed, true)
@@ -35,6 +37,10 @@ PluginComponent {
             return (progress ? progress + " · " : "") + speed;
         if (live.waiting)
             return String(live.waiting);
+        if (monitor.online && monitor.gateway?.pending)
+            return String(monitor.gateway.pending);
+        if (monitor.online && monitor.workingFolders && !warning)
+            return String(monitor.workingFolders);
         return pluginData.display === "always" ? UiText.tr(lang, monitor.online ? "idleState" : monitor.state) : "";
     }
 

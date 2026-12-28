@@ -11,7 +11,10 @@ Item {
     // 多个屏幕共享一个轮询器。最后一个实例卸载后停止访问 RC。
     property var instances: []
     readonly property var settings: instances[0]?.pluginData ?? ({})
-    readonly property var connection: settings.connection || ({ url: Remote.defaultUrl })
+    readonly property var suggested: Remote.defaultConnection(upstream, mount, Quickshell.env("XDG_RUNTIME_DIR"))
+    readonly property var connection: settings.connection || suggested
+    readonly property bool direct: !!connection.url && connection.url.startsWith("unix://")
+        && connection.url === suggested.url && upstream?.provider === "google-drive"
     readonly property string endpointKey: JSON.stringify(connection)
     readonly property string mount: Logic.mountPath(settings.mount, Quickshell.env("HOME"))
     readonly property string preset: String(settings.preset || "5M").trim()
@@ -21,13 +24,65 @@ Item {
         : live.active || live.waiting ? Logic.interval(settings.active, 1) : Logic.interval(settings.idle, 4)
     property string state: "connecting"
     property string notice: ""
-    property var live: Logic.transfers(null, null)
-    property var recent: []
+    property var mountStats: null
+    property var mountQueue: null
+    property var mountRecent: []
+    property var ledger: null
+    readonly property var activity: Logic.activity(ledger, direct, mount, now)
+    readonly property var live: Logic.transfers(mountQueue, mountStats, activity?.live)
+    readonly property var recent: activity ? activity.recent : mountRecent
+    readonly property var failedRows: activity ? activity.failures : recent.filter(row => row.failed)
+    FileView {
+        id: activityFile
+        path: monitor.instances.length && monitor.direct && Quickshell.env("XDG_RUNTIME_DIR")
+            ? Quickshell.env("XDG_RUNTIME_DIR") + "/rclone-activity.json" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoadFailed: monitor.ledger = null
+        onLoaded: {
+            monitor.now = Date.now() / 1000;
+            try {
+                monitor.ledger = JSON.parse(text());
+            } catch (_) {
+                monitor.ledger = null;
+            }
+        }
+    }
     property var quota: null
+    property var cacheBytes: null
+    property var upstream: null
+    property double now: Date.now() / 1000
+    readonly property var gateway: direct ? null : Logic.gateway(upstream, mount, connection.url, now)
+
+    FileView {
+        id: snapshot
+        path: monitor.instances.length && Quickshell.env("XDG_RUNTIME_DIR")
+            ? Quickshell.env("XDG_RUNTIME_DIR") + "/rclone-monitor.json" : ""
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            monitor.now = Date.now() / 1000;
+            try {
+                monitor.upstream = JSON.parse(text());
+            } catch (_) {
+                monitor.upstream = null;
+            }
+        }
+        onLoadFailed: monitor.upstream = null
+    }
+    readonly property var folders: Logic.folderRows(upstream, direct, now)
+    readonly property bool folderError: folders.some(row => row.stage === "error")
+    readonly property int workingFolders: folders.filter(row => row.active).length
     property var bandwidth: null
     property bool queueAvailable: false
     property bool historyAvailable: false
-    property bool problem: false
+    property string currentIssue: ""
+    property var acknowledged: []
+    readonly property var failures: failedRows.filter(row => row.failureId).map(row => row.failureId)
+    readonly property bool unread: failures.some(id => !acknowledged.includes(id))
+    readonly property bool problem: !!currentIssue || unread
     property string action: ""
     property string pending: ""
     property int revision: 0
@@ -43,15 +98,17 @@ Item {
 
     function reset() {
         revision++;
+        cacheBytes = null;
         pending = "";
         state = "connecting";
         notice = "";
         queueAvailable = false;
         historyAvailable = false;
-        recent = [];
+        mountRecent = [];
         bandwidth = null;
-        problem = false;
-        live = Logic.transfers(null, null);
+        currentIssue = "";
+        acknowledged = [];
+        mountQueue = mountStats = null;
         poll.stop();
         if (instances.length)
             Qt.callLater(refresh);
@@ -74,6 +131,7 @@ Item {
     function refresh() {
         if (!instances.length)
             return;
+        now = Date.now() / 1000;
         checkSpace();
         if (!client.running)
             request("");
@@ -110,7 +168,7 @@ Item {
         }
         if (!stats || !(typeof stats.bytes === "number" || Array.isArray(stats.transferring))) {
             state = [401, 403].includes(replies[0]?.status) ? "auth" : "offline";
-            live = Logic.transfers(null, null);
+            mountQueue = mountStats = null;
             bandwidth = null;
             return;
         }
@@ -119,11 +177,20 @@ Item {
         queueAvailable = !!queue;
         historyAvailable = !!history;
         bandwidth = Logic.limit(replies[3]?.body);
-        live = Logic.transfers(queue, stats);
+        const diskCache = replies[4]?.body?.diskCache;
+        const size = diskCache?.bytesUsed;
+        cacheBytes = Number.isSafeInteger(size) && size >= 0 ? size : null;
+        mountQueue = queue;
+        mountStats = stats;
         if (historyAvailable)
-            recent = Logic.history(history);
-        problem = !!stats.fatalError || !!stats.retryError || !!recent[0]?.error;
+            mountRecent = Logic.history(history);
+        currentIssue = Logic.currentIssue(stats, queue, diskCache);
         state = "online";
+    }
+
+    function acknowledgeFailures() {
+        // 只标记当前显示的失败，保留 rclone 统计和其他客户端的记录。
+        acknowledged = failures.slice();
     }
 
     Timer {
@@ -172,6 +239,9 @@ Item {
             return;
         if (disk.path === mount && Date.now() - disk.last < 30000)
             return;
+        snapshot.reload();
+        if (direct)
+            activityFile.reload();
         disk.path = mount;
         disk.last = Date.now();
         disk.running = true;
