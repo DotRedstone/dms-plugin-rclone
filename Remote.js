@@ -22,11 +22,13 @@ function valid(connection) {
 function batch(connection, action, preset) {
     if (!valid(connection))
         return "";
-    const paths = action === "forget" ? ["vfs/forget"] : action === "limit" ? ["core/bwlimit"]
+    const retry = /^retry:[0-9]+$/.test(action) && Number.isSafeInteger(Number(action.slice(6)));
+    if (action && !retry && action !== "limit" && action !== "forget") return "";
+    const paths = retry ? ["vfs/queue-set-expiry"] : action === "forget" ? ["vfs/forget"] : action === "limit" ? ["core/bwlimit"]
         : ["core/stats", "vfs/queue", "core/transferred", "core/bwlimit", "vfs/stats"];
     const socket = connection.url.startsWith("unix://") ? connection.url.slice(7) : "";
     const base = socket ? "http://localhost" : connection.url.replace(/\/+$/, "");
-    const data = action === "limit" ? { rate: preset } : {};
+    const data = retry ? {id:Number(action.slice(6)), expiry:-1000000000} : action === "limit" ? { rate: preset } : {};
     return paths.map(path => {
         const lines = [
             "silent", "globoff", "noproxy = \"*\"", "max-time = 3", "max-filesize = 8388608",
@@ -59,4 +61,36 @@ function parse(output) {
         results.push({ status: status, body: body });
     }
     return results;
+}
+
+// 旧版单连接只在显式应用时迁移。自动地址永不接收手工配置的认证信息。
+function profiles(connection, mount) {
+    if (Array.isArray(connection?.items) && connection.items.length) {
+        const index = Number.isInteger(connection.index) && connection.items[connection.index] ? connection.index : 0;
+        return {index, items: connection.items};
+    }
+    return {index: 0, items: [{label:"", mount:mount || "~/Cloud", url:connection?.url || "",
+        user:connection?.user || "", password:connection?.password || ""}]};
+}
+
+function secretKey(entry) {
+    return JSON.stringify([entry.label, entry.url, entry.user, entry.mount]);
+}
+
+function resolve(entry, suggested, secrets) {
+    if (!entry.url) return suggested;
+    return {url:entry.url, user:entry.user, password:secrets[secretKey(entry)] ?? entry.password ?? ""};
+}
+
+function cleanBook(items, index) {
+    return {index, items:items.map(e => ({label:e.label, mount:e.mount, url:e.url, user:e.user,
+        needsPassword: !!(e.password ?? e.needsPassword)}))};
+}
+
+function mountChoices(json) {
+    try {
+        const targets = JSON.parse(json).filesystems.map(r => r.target);
+        return targets.filter((path, i) => typeof path === "string" && /^\/[^\r\n]+$/.test(path)
+            && targets.indexOf(path) === i);
+    } catch (_) { return []; }
 }

@@ -8,6 +8,12 @@ Column {
     id: row
     required property var entry
     required property string lang
+    property bool masked: false
+    property bool canRetry: false
+    signal retryRequested()
+    readonly property string identity: JSON.stringify([entry.name, entry.retryId])
+    onIdentityChanged: confirm.stop()
+    Timer { id: confirm; interval: 5000 }
     property bool historical: false
     property bool acknowledged: false
     readonly property bool failed: !!(entry.failed || entry.error) && !entry.recovered
@@ -32,7 +38,7 @@ Column {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(0, parent.width - glyph.width - status.width - 2 * parent.spacing)
             textFormat: Text.PlainText
-            text: row.entry.name
+            text: row.masked ? row.t("hidden") : row.entry.name
             font.pixelSize: Theme.fontSizeMedium
             color: Theme.surfaceText
             elide: Text.ElideMiddle
@@ -68,11 +74,23 @@ Column {
                 return (x.time ? Qt.formatDateTime(new Date(x.time), "MM-dd hh:mm") + " · " : "")
                     + (x.kind === "upload" ? row.t("fileUp") + " · " : x.kind === "download" ? row.t("fileDown") + " · " : "")
                     + (row.acknowledged ? row.t("read") + " · " : "")
-                    + (x.recovered ? row.t("recovered") : x.error || row.t(row.failed ? "error" : "done"));
+                    + (x.recovered ? row.t("recovered") : (!row.masked && x.error) || row.t(row.failed ? "error" : "done"));
             if (x.waiting)
                 return Logic.bytes(x.size) + " · " + row.t("delay") + " " + Logic.eta(x.eta);
             return Logic.bytes(x.done) + " / " + Logic.bytes(x.size) + " · " + Logic.rate(x.speed)
                 + " · " + row.t("remaining") + " " + Logic.eta(x.eta);
+        }
+    }
+    DButton {
+        visible: !row.historical && !row.masked && row.entry.retryId != null
+        enabled: row.canRetry
+        buttonHeight: Theme.buttonHeightXS
+        text: row.t(confirm.running ? "retryConfirm" : "retry")
+        iconName: "replay"
+        onClicked: {
+            if (!confirm.running) return confirm.start();
+            confirm.stop();
+            row.retryRequested();
         }
     }
 }

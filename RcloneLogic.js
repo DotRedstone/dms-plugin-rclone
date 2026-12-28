@@ -71,6 +71,8 @@ function item(row, queued) {
         name: (row || queued).name,
         kind: queued ? "upload" : direction(row),
         waiting: waiting,
+        retryId: waiting && queued.uploading === false && queued.tries > 0
+            && Number.isSafeInteger(queued.id) && queued.id >= 0 ? queued.id : null,
         done: done,
         size: size,
         fraction: Math.min(1, fraction),
@@ -264,4 +266,59 @@ function activity(raw, direct, mount, now) {
     const today = new Date(raw.at * 1000).toDateString() === day ? raw.today : {};
     return { live, recent, failures, since: number(raw.since, 0), partial: !!raw.missing?.length,
         upload: number(today.upload, 0), download: number(today.download, 0), count: number(today.count, 0) };
+}
+
+// 本地日历边界使用本地日期，夏令时切换时一天不一定有 24 小时。
+function dayKey(date) {
+    return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+}
+
+function totals(days, period, now) {
+    const start = new Date(now);
+    if (period === "week") start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+    if (period === "month") start.setDate(1);
+    const result = {upload:0, download:0, count:0, days:0};
+    for (const key of Object.keys(days)) {
+        if (+key < dayKey(start) || +key > dayKey(new Date(now))) continue;
+        for (const field of ["upload", "download", "count"]) result[field] += days[key][field];
+        result.days++;
+    }
+    return result;
+}
+
+function accumulate(previous, response, activity, now) {
+    const days = Object.assign({}, previous.days || {});
+    const cutoff = new Date(now);
+    cutoff.setDate(cutoff.getDate() - 34);
+    for (const key of Object.keys(days)) if (+key < dayKey(cutoff)) delete days[key];
+    const today = dayKey(new Date(now));
+    // 汇总采集器包含挂载本身，使用其当日值覆盖，避免叠加同一笔 RC 传输。
+    if (activity) {
+        days[today] = {upload:activity.upload, download:activity.download, count:activity.count};
+        return {days};
+    }
+    const cursor = previous.cursor || 0;
+    let last = cursor;
+    let seen = previous.seen || 0;
+    let equals = 0;
+    // 只保留完成时间和同毫秒的记录数，不保存文件名、远端标识或错误信息。
+    for (const row of records(response?.transferred)) {
+        if (row.checked || row.error || (row.what && row.what !== "transferring")
+                || !Number.isSafeInteger(row.bytes) || row.bytes < 0) continue;
+        const kind = direction(row);
+        if (kind === "other") continue;
+        const time = completionTime(row);
+        if (!time || time < cursor || time > now || (time === cursor && ++equals <= previous.seen)) continue;
+        const day = dayKey(new Date(time));
+        if (day < dayKey(cutoff)) continue;
+        const value = Object.assign({upload:0, download:0, count:0}, days[day]);
+        value[kind] += row.bytes;
+        value.count++;
+        days[day] = value;
+        if (time > last) {
+            seen = 1;
+            last = time;
+        } else if (time === last) seen++;
+    }
+    return {days, cursor:last, seen};
 }

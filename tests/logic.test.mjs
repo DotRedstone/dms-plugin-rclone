@@ -241,3 +241,50 @@ test("older failures survive a full page of successes and respect recovery", () 
     row.recovered = true;
     assert.equal(logic.activity(raw, true, "/test", 100).failures[0].failureId, "");
 });
+
+test("connection migration, address isolation and mount suggestions", () => {
+    const old = remote.profiles({url:"https://example.invalid", user:"demo", password:"fixture"}, "~/Cloud");
+    const clean = remote.cleanBook(old.items, 0);
+    assert.ok(!JSON.stringify(clean).includes("fixture"));
+    const profile = clean.items[0];
+    assert.equal(remote.cleanBook(clean.items, 0).items[0].needsPassword, true);
+    const secrets = {[remote.secretKey(profile)]:"fixture"};
+    assert.equal(remote.resolve(profile, {}, secrets).password, "fixture");
+    for (const changed of [{user:"another"}, {url:"https://sample.invalid"}, {mount:"~/Share"}, {label:"Work"}])
+        assert.equal(remote.resolve({...profile,...changed}, {}, secrets).password, "");
+    assert.equal(remote.resolve({...profile,url:""}, {url:remote.defaultUrl}, secrets).password, undefined);
+    const list = [{target:"/example/Cloud"}, {target:"/example/Cloud"}, {target:"relative"}];
+    assert.deepEqual([...remote.mountChoices(JSON.stringify({filesystems:list}))], ["/example/Cloud"]);
+    assert.equal(remote.mountChoices("invalid").length, 0);
+});
+
+test("calendar rollups count successful bytes once and ignore checks and stale samples", () => {
+    const now = +new Date(2026, 1, 2, 12);
+    const row = {name:"sample", bytes:100, size:200, srcFs:"/example", dstFs:"remote:",completed_at:new Date(now-10).toISOString()};
+    const response = {transferred:[row, {...row, name:"other", srcFs:"remote:", dstFs:"/example"},
+        {...row, checked:true}, {...row, error:"failure"}, {...row, bytes:-1}, {...row, what:"checking"},
+        {...row, completed_at:new Date(2026, 1, 1, 3).toISOString()},
+        {...row, completed_at:new Date(2026, 0, 31, 23).toISOString()}]};
+    const first = logic.accumulate({}, response, null, now);
+    assert.deepEqual(logic.accumulate(first, response, null, now), first);
+    assert.equal(logic.totals(first.days, "today", now).count, 2);
+    assert.equal(logic.totals(first.days, "week", now).upload, 100);
+    assert.equal(logic.totals(first.days, "month", now).upload, 200);
+    assert.equal(logic.totals(first.days, "month", now).download, 100);
+    assert.ok(!JSON.stringify(first).match(/sample|example|remote|failure/));
+    assert.equal(Object.keys(logic.accumulate(first, response, null, now + 36 * 86400000).days).length, 0);
+    const summary = {upload:10, download:11, count:3, live:[row]};
+    const current = logic.accumulate({}, response, summary, now);
+    assert.equal(logic.totals(logic.accumulate(current, response, summary, now).days, "today", now).count, 3);
+});
+
+test("only identified waiting retries are eligible", () => {
+    const row = {name:"demo", uploading:false, tries:1, id:42};
+    assert.equal(logic.item(null,row).retryId, 42);
+    for (const change of [{id:-1},{id:"42"},{tries:0},{uploading:true},{uploading:undefined}])
+        assert.equal(logic.item(null,{...row,...change}).retryId, null);
+    const endpoint = {url:remote.defaultUrl};
+    assert.match(remote.batch(endpoint,"retry:42"), /queue-set-expiry/);
+    assert.equal(remote.batch(endpoint,"retry:-1"), "");
+    assert.equal(remote.batch(endpoint,"retry:42\nurl"), "");
+});

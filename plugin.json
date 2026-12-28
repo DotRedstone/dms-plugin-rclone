@@ -2,7 +2,7 @@
   "id": "rclone",
   "name": "Rclone Monitor",
   "description": "Monitor rclone mounts, VFS write-back, live transfers and recent activity. Control the bandwidth limit and directory cache.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "DotRedstone",
   "type": "widget",
   "capabilities": ["dankbar-widget", "monitoring", "storage"],

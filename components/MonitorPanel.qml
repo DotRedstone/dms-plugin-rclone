@@ -13,6 +13,7 @@ PopoutComponent {
     required property int viewportHeight
     readonly property var live: monitor.live
     readonly property var activity: monitor.activity
+    readonly property bool masked: !!monitor.settings.mask
     property bool failuresOnly: false
     property int historyLimit: 4
     readonly property var historyRows: failuresOnly ? monitor.failedRows : monitor.recent
@@ -68,6 +69,24 @@ PopoutComponent {
             width: view.width
             spacing: Theme.spacingS
 
+            Flow {
+                width: parent.width
+                visible: panel.monitor.book.items.length > 1
+                spacing: Theme.spacingXS
+                Repeater {
+                    model: panel.monitor.book.items
+                    Action {
+                        required property var modelData
+                        required property int index
+                        readonly property bool selected: panel.monitor.book.index === index
+                        text: panel.masked ? "#" + (index + 1) : modelData.label || panel.t("defaultProfile")
+                        backgroundColor: selected ? Theme.primaryContainer : Theme.chipSurface
+                        textColor: selected ? Theme.onPrimaryContainer : Theme.surfaceText
+                        enabled: !panel.monitor.busy
+                        onClicked: panel.monitor.selectProfile(index)
+                    }
+                }
+            }
             SectionCard {
                 width: parent.width
                 color: Theme.surfaceContainerHigh
@@ -111,7 +130,7 @@ PopoutComponent {
                             spacing: Theme.spacingXS
                             DIcon {
                                 name: modelData === "up" ? "arrow_upward" : "arrow_downward"
-                                color: Theme.primary
+                                color: modelData === "up" ? Theme.primary : Theme.tertiary
                                 size: Theme.iconSize
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -124,6 +143,15 @@ PopoutComponent {
                             }
                         }
                     }
+                }
+                Note {
+                    visible: panel.monitor.samples.length > 0
+                    text: panel.t("graph")
+                }
+                SpeedGraph {
+                    width: parent.width
+                    samples: panel.monitor.samples
+                    visible: samples.length > 0
                 }
                 Flow {
                     width: parent.width
@@ -179,10 +207,25 @@ PopoutComponent {
 
             SectionCard {
                 width: parent.width
-                visible: !!panel.activity
-                title: panel.t("today")
+                visible: !!panel.activity || panel.monitor.historyAvailable || panel.monitor.total.days > 0
+                title: panel.t(panel.monitor.period)
                 icon: "today"
-                detail: (panel.activity?.count || 0) + " " + panel.t("counted")
+                detail: panel.monitor.total.count + " " + panel.t("counted")
+                Flow {
+                    width: parent.width
+                    spacing: Theme.spacingXS
+                    Repeater {
+                        model: ["today", "week", "month"]
+                        Action {
+                            required property string modelData
+                            readonly property bool selected: panel.monitor.period === modelData
+                            text: panel.t(modelData)
+                            backgroundColor: selected ? Theme.primaryContainer : Theme.chipSurface
+                            textColor: selected ? Theme.onPrimaryContainer : Theme.surfaceText
+                            onClicked: panel.monitor.period = modelData
+                        }
+                    }
+                }
                 Row {
                     width: parent.width
                     Repeater {
@@ -192,7 +235,7 @@ PopoutComponent {
                             width: parent.width / 2
                             Note { text: panel.t(modelData === "upload" ? "todayUp" : "todayDown") }
                             StyledText {
-                                text: Logic.bytes(panel.activity?.[modelData] || 0)
+                                text: Logic.bytes(panel.monitor.total[modelData])
                                 color: Theme.primary
                                 font.pixelSize: Theme.fontSizeLarge
                                 font.weight: Font.DemiBold
@@ -201,7 +244,11 @@ PopoutComponent {
                     }
                 }
                 Note {
-                    visible: !!panel.activity?.since
+                    visible: !panel.activity || panel.monitor.period !== "today"
+                    text: panel.t("observedOnly") + " · " + panel.t("observed") + " " + panel.monitor.total.days
+                }
+                Note {
+                    visible: !!panel.activity?.since && panel.monitor.period === "today"
                     text: panel.t("since") + " " + Qt.formatDateTime(new Date((panel.activity?.since || 0) * 1000), "hh:mm")
                         + (panel.activity?.partial ? " · " + panel.t("partial") : "")
                 }
@@ -229,6 +276,9 @@ PopoutComponent {
                             required property int index
                             width: parent.width
                             lang: panel.lang
+                            masked: panel.masked
+                            canRetry: panel.monitor.online && !panel.monitor.polling && !panel.monitor.busy
+                            onRetryRequested: panel.monitor.retry(entry)
                             entry: group.entries[index] || ({ name: "" })
                         }
                     }
@@ -278,6 +328,7 @@ PopoutComponent {
                         width: parent.width
                         lang: panel.lang
                         historical: true
+                        masked: panel.masked
                         entry: panel.historyRows[index] || ({ name: "" })
                         acknowledged: panel.monitor.acknowledged.includes(entry.failureId)
                     }
@@ -314,7 +365,7 @@ PopoutComponent {
                             StyledText {
                                 width: Math.max(0, parent.width - Theme.iconSizeSmall - status.width - 2 * parent.spacing)
                                 textFormat: Text.PlainText
-                                text: modelData.name + " · " + panel.t("folder_" + modelData.mode)
+                                text: (panel.masked ? panel.t("hidden") : modelData.name) + " · " + panel.t("folder_" + modelData.mode)
                                 elide: Text.ElideRight
                                 font.pixelSize: Theme.fontSizeSmall
                                 color: Theme.surfaceText
@@ -396,7 +447,7 @@ PopoutComponent {
                 detail: panel.quota?.at ? panel.t("sampled") + " " + Qt.formatTime(new Date(panel.quota.at * 1000), "hh:mm") : ""
                 icon: "hard_drive"
                 Note {
-                    text: panel.monitor.mount || "—"
+                    text: panel.masked ? panel.t("hidden") : panel.monitor.mount || "—"
                     maximumLineCount: 1
                     elide: Text.ElideMiddle
                 }

@@ -12,11 +12,18 @@ Item {
     property var instances: []
     readonly property var settings: instances[0]?.pluginData ?? ({})
     readonly property var suggested: Remote.defaultConnection(upstream, mount, Quickshell.env("XDG_RUNTIME_DIR"))
-    readonly property var connection: settings.connection || suggested
+    property var secrets: ({})
+    readonly property var book: Remote.profiles(settings.connection, settings.mount)
+    readonly property var selected: book.items[book.index]
+    readonly property var connection: Remote.resolve(selected, suggested, secrets)
+    function selectProfile(index) {
+        if (busy || index === book.index || !book.items[index]) return;
+        instances[0]?.pluginService?.savePluginData("rclone", "connection", Remote.cleanBook(book.items, index));
+    }
     readonly property bool direct: !!connection.url && connection.url.startsWith("unix://")
         && connection.url === suggested.url && upstream?.provider === "google-drive"
-    readonly property string endpointKey: JSON.stringify(connection)
-    readonly property string mount: Logic.mountPath(settings.mount, Quickshell.env("HOME"))
+    readonly property string endpointKey: JSON.stringify([connection, mount])
+    readonly property string mount: Logic.mountPath(selected.mount, Quickshell.env("HOME"))
     readonly property string preset: String(settings.preset || "5M").trim()
     readonly property bool online: state === "online"
     readonly property bool busy: action !== "" || pending !== ""
@@ -32,6 +39,36 @@ Item {
     readonly property var live: Logic.transfers(mountQueue, mountStats, activity?.live)
     readonly property var recent: activity ? activity.recent : mountRecent
     readonly property var failedRows: activity ? activity.failures : recent.filter(row => row.failed)
+    property var samples: []
+    property var days: ({})
+    property string period: "today"
+    readonly property var total: Logic.totals(days, period, now * 1000)
+    function sourceKey(combined) {
+        return "stats_" + Qt.md5(JSON.stringify([connection.url, connection.user || "", mount, combined]));
+    }
+    function countTransfers(history) {
+        const service = instances[0]?.pluginService;
+        if (!service?.loadPluginState || (!history && !activity)) return;
+        const seriesKey = sourceKey(!!activity);
+        const old = service.loadPluginState("rclone", seriesKey, {});
+        const next = Logic.accumulate(old, history, activity, now * 1000);
+        if (JSON.stringify(days) !== JSON.stringify(next.days)) days = next.days;
+        if (JSON.stringify(old) !== JSON.stringify(next))
+            service.savePluginState("rclone", seriesKey, next);
+    }
+    readonly property bool combined: !!activity
+    onCombinedChanged: days = ({})
+    // 等待同一轮的挂载点、地址和采集器状态全部更新，避免将汇总写给切换前的来源。
+    function updateCollector() {
+        if (activity && instances.length) countTransfers(null);
+    }
+    onActivityChanged: Qt.callLater(updateCollector)
+    function retry(entry) {
+        if (!entry || entry.retryId == null || client.running || busy || !online) return;
+        const found = live.upload.some(e => e.retryId === entry.retryId && e.name === entry.name);
+        if (found) request("retry:" + entry.retryId);
+    }
+    readonly property bool polling: client.running
     FileView {
         id: activityFile
         path: monitor.instances.length && monitor.direct && Quickshell.env("XDG_RUNTIME_DIR")
@@ -98,6 +135,8 @@ Item {
 
     function reset() {
         revision++;
+        samples = [];
+        days = ({});
         cacheBytes = null;
         pending = "";
         state = "connecting";
@@ -141,7 +180,13 @@ Item {
         if (!instances.length || (command && (!online || busy)))
             return;
         if (client.running) {
+            if (command.startsWith("retry:")) return;
             pending = command;
+            return;
+        }
+        // DMS 重启后等待重新输入，避免反复发送空密码。
+        if (selected.needsPassword && !connection.password) {
+            state = "auth";
             return;
         }
         const input = Remote.batch(connection, command, bandwidth?.active ? "off" : preset);
@@ -160,7 +205,7 @@ Item {
     function receive(replies) {
         const stats = replies[0]?.body;
         if (action) {
-            notice = stats ? (action === "limit" ? "limitChanged" : "forgotten") : "failed";
+            notice = stats ? (action === "limit" ? "limitChanged" : action === "forget" ? "forgotten" : "retried") : "failed";
             if (action === "limit" && stats)
                 bandwidth = Logic.limit(stats);
             clearNotice.restart();
@@ -168,6 +213,7 @@ Item {
         }
         if (!stats || !(typeof stats.bytes === "number" || Array.isArray(stats.transferring))) {
             state = [401, 403].includes(replies[0]?.status) ? "auth" : "offline";
+            samples = [];
             mountQueue = mountStats = null;
             bandwidth = null;
             return;
@@ -186,6 +232,13 @@ Item {
             mountRecent = Logic.history(history);
         currentIssue = Logic.currentIssue(stats, queue, diskCache);
         state = "online";
+        now = Date.now() / 1000;
+        if (live.up || live.down || samples.length) {
+            const recentSamples = samples.filter(x => x.at >= now - 60);
+            samples = live.up || live.down || recentSamples.some(x => x.up || x.down)
+                ? recentSamples.concat([{at:now, up:live.up, down:live.down}]) : [];
+        }
+        countTransfers(history);
     }
 
     function acknowledgeFailures() {

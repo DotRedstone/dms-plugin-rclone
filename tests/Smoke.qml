@@ -22,8 +22,20 @@ ShellRoot {
         id: service
         signal pluginDataChanged(string changedPluginId)
         function getPluginVariants(id) { return []; }
-        function loadPluginData(id, key, fallback) { return fallback; }
-        function savePluginData(id, key, value) {}
+        function loadPluginData(id, key, fallback) { return data[key] ?? fallback; }
+        property var data: ({})
+        property var state: ({})
+        function savePluginData(id, key, value) {
+            data[key] = value;
+            pluginDataChanged(id);
+            test.widget.pluginData = Object.assign({}, test.widget.pluginData, data);
+        }
+        function loadPluginState(id,key,fallback) { return state[key] || fallback; }
+        function savePluginState(id,key,value) {
+            const m = test.widget.monitor;
+            if (key !== m.sourceKey(value.cursor === undefined)) throw Error("wrong statistics source");
+            state[key] = value;
+        }
     }
 
     Item {
@@ -57,6 +69,12 @@ ShellRoot {
             if (test.panel.historyRows.length !== 1)
                 throw new Error("Failed to filter history");
             test.panel.failuresOnly = false;
+            const original = m.ledger;
+            m.ledger = null;
+            m.ledger = original;
+            m.updateCollector();
+            if (m.total.upload !== 300 || service.state[m.sourceKey(false)]?.days && service.state[m.sourceKey(false)].cursor === undefined)
+                throw Error("collector crossed into RC totals");
             m.ledger = null;
             m.upstream = Object.assign({}, m.upstream, {folders: [{name:"Sample", mode:"sync", stage:"ok"}]});
         }
@@ -121,6 +139,8 @@ ShellRoot {
                     throw new Error("Unexpected layout or RC snapshot");
                 console.info("SMOKE layout", test.panel.implicitHeight, test.settings.implicitHeight,
                     test.horizontal.width, test.vertical.height);
+                if (!m.samples.length || m.total.count !== (test.socketMode ? 2 : 1))
+                    throw Error("speed or totals");
                 test.checkWarnings(m);
                 m.request("limit");
                 step++;
@@ -130,19 +150,40 @@ ShellRoot {
             } else if (step === 2 && m.bandwidth && !m.bandwidth.active) {
                 m.request("forget");
                 step++;
-            } else if (step === 3 && m.notice === "forgotten") {
+            } else if (step === 3 && m.notice === "forgotten" && !m.polling && m.live.waiting) {
+                const entry = m.live.upload.find(x => x.retryId === 42);
+                if (!entry) throw Error("missing retry");
+                m.retry({name:"stale",retryId:42});
+                if (m.busy) throw Error("stale retry accepted");
+                m.retry(entry);
+                step++;
+            } else if (step === 4 && m.notice === "retried") {
                 if (test.socketMode) {
                     console.info("SMOKE PASS unix");
                     stop.start();
                     running = false;
                     return;
                 }
-                test.widget.pluginData = { connection: { url: test.url + "/mock" }, language: "zh_CN" };
+                const editor = test.settings.content.find(x => x.objectName === "connections");
+                service.data.connection = test.widget.pluginData.connection;
+                editor.loadValue();
+                editor.edit(-1);
+                const field = key => editor.children.find(x => x.objectName === key);
+                field("profileLabel").text = "Demo";
+                field("mountPath").text = "~/Sample";
+                field("endpoint").text = test.url + "/mock";
+                editor.apply(false);
+                if (m.book.index !== 1 || m.book.items.length !== 2 || m.connection.password || m.samples.length
+                        || JSON.stringify(service.data).includes("synthetic")) throw Error("profile save");
+                m.selectProfile(0);
+                if (m.connection.password !== "synthetic") throw Error("lost session password");
+                m.selectProfile(1);
+                if (m.connection.password || m.book.index !== 1) throw Error("profile isolation");
                 step++;
-            } else if (step === 4 && m.state === "auth") {
+            } else if (step === 5 && m.state === "auth") {
                 test.widget.pluginData = { connection: { url: test.url + "/mock/offline" } };
                 step++;
-            } else if (step === 5 && m.state === "offline" && m.interval >= 10000) {
+            } else if (step === 6 && m.state === "offline" && m.interval >= 10000) {
                 console.info("SMOKE PASS");
                 stop.start();
                 running = false;

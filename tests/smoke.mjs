@@ -32,7 +32,12 @@ const server = createServer(async (req, res) => {
     }
     if (path === "vfs/forget")
         actions.push("forget");
+    if (path === "vfs/queue-set-expiry") {
+        assert.deepEqual(body, {id:42, expiry:-1000000000});
+        actions.push("retry");
+    }
     const payload = {
+        "vfs/queue-set-expiry": {},
         "core/stats": { bytes: 1024, transferring: [
             { name: "inbox/a", bytes: 512, size: 1024, speedAvg: 128 },
             { name: "archive/b", bytes: 512, size: 1024, speedAvg: 100, srcFs: "mock:" }
@@ -40,10 +45,10 @@ const server = createServer(async (req, res) => {
         "vfs/stats": { diskCache: { bytesUsed: 123 } },
         "vfs/queue": { queue: [
             { name: "inbox/a", uploading: true, size: 1024 },
-            { name: "inbox/c", uploading: false, size: 4096, expiry: 6 }
+            { name: "inbox/c", uploading: false, size: 4096, expiry: 6, tries: 1, id: 42 }
         ] },
         "core/transferred": { transferred: [
-            { name: "one", size: 1, error: "" }, { name: "two", size: 2, error: "mock failure" }
+            { name: "one", size: 1, bytes:1, completed_at:new Date(Date.now()-5000).toISOString(), error: "" }, { name: "two", size: 2, error: "mock failure" }
         ] },
         "core/bwlimit": { rate },
         "vfs/forget": { forgotten: ["/"] }
@@ -87,8 +92,8 @@ try {
     });
     const logs = stdout + stderr;
     assert.match(logs, /SMOKE PASS/);
-    assert.doesNotMatch(logs, /(?:WARN|ERROR).*(?:Rclone|MonitorPanel|SectionCard|TransferRow|ProgressTrack|shell\.qml|TypeError|ReferenceError)/);
-    assert.deepEqual(actions, ["5M", "off", "forget"]);
+    assert.doesNotMatch(logs, /(?:WARN|ERROR).*(?:Rclone|MonitorPanel|SectionCard|SpeedGraph|TransferRow|ProgressTrack|shell\.qml|TypeError|ReferenceError)/);
+    assert.deepEqual(actions, ["5M", "off", "forget", "retry"]);
     console.log(logs.split("\n").filter(line => line.includes("SMOKE")).join("\n"));
 } finally {
     server.close();
