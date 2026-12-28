@@ -21,7 +21,15 @@ mkdir -p ~/Cloud
 rclone mount example: ~/Cloud --vfs-cache-mode writes --rc --rc-addr 127.0.0.1:5572
 ```
 
-Keep RC on a trusted host. Its controls apply to the rclone process, and other local users may also reach a loopback listener. Use authentication on shared systems and HTTPS for remote access. See [rclone's RC options](https://rclone.org/rc/#rc). Enter the URL, optional Basic Auth username and password separately, then choose **Apply connection**. **DMS saves these values in plain text** in its plugin settings. The plugin sends credentials to curl on stdin, skips proxies and does not follow redirects.
+Keep RC on a trusted host. Its controls apply to the rclone process, and other local users may also reach a loopback listener. Use authentication on shared systems and HTTPS for remote access. See [rclone's RC options](https://rclone.org/rc/#rc). Enter the URL, optional Basic Auth username and password separately, then choose **Apply connection**. DMS saves the label, address, path and username. Passwords stay in memory and must be reentered after restarting DMS. Applying a profile removes any legacy plaintext password from the active settings. The plugin sends credentials to curl on stdin, skips proxies and does not follow redirects.
+
+## Connections and monitoring
+
+Use **Add** to create a named connection. **Find local mounts** uses the optional `findmnt` utility to suggest local paths. Choose the matching RC address separately. A blank address selects the local default or a matching private socket. Authentication requires an explicit address. Switch profiles in the panel. Only the selected endpoint is polled. Removing a profile leaves the mount intact.
+
+The chart plots the last minute of sampled speeds. Daily, weekly (Monday start) and monthly totals use local time. Standalone mode counts successful transfers visible in RC history, using actual bytes. Gaps in polling, clock changes or late records can affect totals. An optional combined collector supplies separate daily snapshots. DMS plugin state retains up to 35 days per active source and a completion cursor, without filenames or errors. Historical totals are estimates. Enable masking to hide file and folder names, paths and error details in the panel.
+
+A waiting write-back with prior attempts and a queue ID offers **Retry write-back**. Confirm within five seconds to move that item forward using `vfs/queue-set-expiry`. The server decides when it uploads. The action is unavailable for historical failures, hidden filenames and external folder jobs.
 
 ## Reading the panel
 
@@ -41,7 +49,13 @@ Remove the widget and disable the plugin before uninstalling. For the symlink in
 
 每个 RC 地址应只对应一个 VFS。默认地址为 `http://127.0.0.1:5572`，挂载点为 `~/Cloud`。请使用实际挂载目录，避免读取其他文件系统的容量。大于等于 500 TiB 的容量会按不可靠配额隐藏。队列倒计时表示最早可写回的时间，方向与进度依据 RC 提供的字段推断。
 
-在插件设置中分别填写地址和可选认证信息，点击**应用连接设置**。DMS 会明文保存凭据。共享主机建议配置认证，远程访问请使用 HTTPS。**刷新缓存**会清除 VFS 目录缓存，下次访问时重新读取。限速开关影响整个 RC 进程，关闭时会清除现有限速。移除插件不会停止挂载或恢复先前限速。
+在插件设置中分别填写地址和可选认证信息，点击**应用连接设置**。DMS 保存连接名称、地址、路径和用户名。密码只保留在内存中，重启 DMS 后需重新输入。应用配置会从当前设置中移除旧版明文密码。共享主机建议配置认证，远程访问请使用 HTTPS。**刷新缓存**会清除 VFS 目录缓存，下次访问时重新读取。限速开关影响整个 RC 进程，关闭时会清除现有限速。移除插件不会停止挂载或恢复先前限速。
+
+点击**新增**创建具名连接。**查找本机挂载**通过可选的 `findmnt` 列出路径，仍需手动匹配 RC 地址。留空会自动选择本机默认地址或匹配的私有套接字。使用认证时需显式填写地址。弹窗只轮询选中的连接，移除配置不会卸载目录。可在设置中隐藏面板内的文件名、路径和错误详情。
+
+速度图覆盖最近 60 秒。按本机日历统计今日、本周（周一开始）和本月的传输量。独立运行时以 RC 完成记录中的实际字节数计量，跳过失败和检查。轮询中断、时钟偏差、延迟到达的记录都可能影响估算。接入本机采集器后单独使用汇总快照，两种来源不相加。DMS 的插件状态按来源存放完成时间、同毫秒记录数和每日汇总，每个来源更新时保留最近 35 天，不保存文件名或错误详情。
+
+有重试次数、带队列 ID 且仍在等待的写回可点击**重试写回**，在五秒内再次确认。插件通过 `vfs/queue-set-expiry` 提前该项的写回时间，实际调度由 rclone 负责。隐藏文件名时不提供此操作。历史失败与其他目录任务不能从此处重试。
 
 在主挂载的 RC 记录中，若同路径、同来源、同目标且大小一致的文件随后完整传输成功，先前的失败会显示为“后续传输成功”，顶栏自动解除对应警告。点击**失败记录标为已读**可在本次插件会话内解除其余历史提醒，保留记录和 rclone 统计。新的失败、正在重试的写回、缓存异常和严重错误仍会提示。
 
